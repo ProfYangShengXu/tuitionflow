@@ -1,146 +1,117 @@
 # TuitionFlow Gateway
 
-An OpenAI-compatible gateway that sits in front of a **chat-only upstream** (one that has no
-`tools` parameter) and gives it real tool calling, per-key usage accounting and quota reads.
+A gateway for a problem that looks small and is not: **the model you can reach is not a model — it is
+an assistant.** It has a persona, its own tools, a plain `/chat/` endpoint with no `tools` parameter,
+and a session id. Your agent harness, meanwhile, speaks OpenAI: it sends `tools`, it expects
+`tool_calls`, and it decides whether work was done by whether a tool ran.
 
-Built for the case where the upstream is a campus/enterprise assistant: it already has its own
-native tools, its own persona, and a plain `/chat/` endpoint. This gateway turns that into
-something a coding agent harness can drive — `tools` in, `tool_calls` out, usage in a local DB.
-
-> **Status: beta (v0.1.0).** It has been exercised against one upstream and ~34 long
-> document-generation tasks. Treat it as a working reference, not a supported product.
+This gateway is the seam between those two worlds. One process, one SQLite file, one endpoint your
+harness already understands. Beta, exercised against one upstream and ~34 long document tasks.
 
 ---
 
-## What it does
+## The shape of the problem
 
-```
-client (OpenAI SDK / agent harness)
-        │  POST /v1/chat/completions   {messages, tools}
-        ▼
-  ┌──────────────────────────────────────────────────┐
-  │ TuitionFlow gateway                              │
-  │  · renders the tool schema into the prompt       │
-  │  · parses 5 reply dialects back into tool_calls  │
-  │  · drops tool names that were never declared     │
-  │  · keeps an upstream session, sends deltas       │
-  │  · records usage per API key in SQLite           │
-  └──────────────────────────────────────────────────┘
-        │  POST {UPSTREAM}/chat/   {content, chat_session_id, parent_idx}
-        ▼
-   chat-only upstream (SSE stream, no tools parameter)
+Three mismatches have to be resolved on every single request, and each one fails in a way that looks
+like "the model is bad" until you look at the wire:
+
+**1. Tool calling is emulated, not negotiated.** The upstream has no function-calling. So the gateway
+renders your tool schemas into the prompt and asks for a JSON object back. But the model was trained on
+half a dozen text conventions, and it will use whichever one it feels like:
+
+```text
+{"tool_calls":[{"name":"write","arguments":{...}}]}          OpenAI
+{"tool":"write","arguments":{...}}                           legacy
+<tool_call>write<arg_key>p</arg_key><arg_value>x</arg_value></tool_call>   Qwen2.5
+<tool_call><function=write><parameter=p>x</parameter></function></tool_call>  Qwen3
+Action: write / Action Input: {...}                          ReAct
 ```
 
-### The five things that actually matter
+All five are parsed into real `tool_calls`. The alternative — one regex, one dialect — means the
+harness sees an empty call list and blames the model.
 
-1. **Multi-dialect tool-call parsing.** Chat-only models emit tool calls as text in several
-   shapes. The gateway accepts all of them:
-   ```text
-   {"tool_calls":[{"name":"write","arguments":{...}}]}         OpenAI shape
-   {"tool":"write","arguments":{...}}                          legacy shape
-   <tool_call>write<arg_key>path</arg_key><arg_value>x</arg_value></tool_call>     Qwen2.5
-   <tool_call><function=write><parameter=path>x</parameter></function></tool_call> Qwen3
-   Action: write / Action Input: {...}                        ReAct
-   ```
-2. **Undeclared tool names are dropped, not forwarded.** Upstream assistants come with their own
-   tools (`web_search`, `show_widget`, `campus_ask`, …). Left alone, the model calls them in a loop
-   and the harness sees `unknown_tool` forever. The gateway filters them and re-asks once with the
-   list of tools that *do* exist.
-3. **Delta turns with a stable identity.** The upstream keeps the conversation; the gateway sends
-   only new messages. Identity is decided by a hash of the *stable head* (system + first user), so
-   a harness that rewrites old tool outputs (context pruning) does not force a full resend every turn.
-4. **No prompt bloat.** The tool block is appended once, on the first turn of a session. Delta
-   turns carry new messages only.
-5. **Usage you can audit.** Every request lands in SQLite (`/api/usage`), per API key
-   (`/api/keys`), plus the upstream's own billing endpoint (`/api/quota`).
+**2. The assistant has tools you did not declare.** `web_search`, `show_widget`, `campus_ask`,
+`mind_map`, `spawn_subagent`… The model reaches for them mid-task, especially after long reads. The
+harness answers `unknown_tool`, the model tries again, and the block spins: one observed run burned
+40 turns and 22k events this way. The gateway drops every call whose name is not in the declared menu,
+then re-asks exactly once with the list of tools that *do* exist. It is a protocol fix, not a prompt
+wish.
+
+**3. The conversation lives in two places.** The upstream keeps history behind a `chat_session_id`;
+the harness also keeps history and periodically rewrites it (context pruning). Send a full prompt every
+turn and you pay for the same text ten times; send a delta keyed on a hash of the whole message list
+and pruning invalidates the hash every turn, so you fall back to full resends anyway (observed: 15
+resends in 15 turns). The gateway keys session identity on the **stable head** (system + first user
+message) and counts messages monotonically. Rewrites in the middle no longer break continuity;
+compression still does, and is treated as a reset.
 
 ---
 
-## Endpoints
+## Request lifecycle
 
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/v1/chat/completions` | OpenAI-compatible chat, with tools |
-| GET | `/v1/models` | model list (real names first, aliases second) |
-| GET | `/health` | liveness + counters (`delta_turns`, `resets`, `foreign_calls`, …) |
-| GET | `/metrics` | Prometheus text |
-| GET/POST/DELETE | `/api/keys` | per-key management (admin key required) |
-| GET | `/api/usage` | requests / tokens / latency, optionally per key |
-| GET | `/api/quota` | upstream billing (what was *spent*, not what is left) |
-| POST | `/api/estimate` | heuristic token estimate (never a billing source) |
+```
+POST /v1/chat/completions {messages, tools, stream}
+ │
+ ├─ resolve model (real name first, aliases second; unsupported protocols refused by name)
+ ├─ conversation key: explicit X-Session-Id, else content hash of the head + tools signature
+ ├─ build the prompt:  messages → flattened text, tool block appended ONCE per session
+ ├─ delta or full?     stable head matches and message count grew → delta; else full
+ ├─ upstream POST /chat/ {content, chat_session_id, parent_idx}   (SSE)
+ ├─ collect: start → msg* → end, with an idle watchdog (no event for N s → 504)
+ ├─ parse: JSON shapes → XML dialects → ReAct → filter by declared names → one corrective re-ask
+ ├─ record usage (key, model, tokens, latency, status) into SQLite
+ └─ reply OpenAI-shaped: message.tool_calls or message.content
+```
+
+Everything on that path is observable: `/health` carries the counters that matter (`delta_turns`,
+`resets`, `foreign_calls`, `nudges`, `empty_replies`), and the gateway writes an empty-reply capture
+(raw SSE) whenever the upstream returns nothing — because "the model said nothing" and "we read
+nothing" are different bugs and you cannot tell them apart from the client side.
 
 ---
 
-## Install (Windows)
+## What ships
+
+| Piece | What it is |
+|---|---|
+| `gateway.py` | the whole server: upstream client, prompt assembly, parser, key store, usage DB, HTTP |
+| `index.html` | single-file console: overview, quota, per-key usage, API keys, docs (no build step) |
+| `install.ps1` | Windows installer: venv, deps, `.env`, desktop shortcut |
+| `env.example` | every knob, commented |
+
+APIs: `/v1/chat/completions`, `/v1/models`, `/health`, `/metrics`, `/api/keys`, `/api/usage`,
+`/api/quota`, `/api/estimate`.
+
+---
+
+## Install
 
 ```powershell
-# 1. Python 3.10+ must be on PATH
-powershell -ExecutionPolicy Bypass -File install.ps1
-
-# 2. edit .env (copy from env.example) — upstream URL + credentials + a gateway key
-notepad .env
-
-# 3. start
+powershell -ExecutionPolicy Bypass -File install.ps1   # venv + deps + .env + shortcut
+notepad .env                                           # upstream + credentials + key
 run.bat
+curl http://127.0.0.1:8800/health
 ```
 
-`install.ps1` creates a venv, installs `requests`, writes `.env` from the example if missing, and
-creates a desktop shortcut.
-
-### Manual / other platforms
-
-```bash
-python -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-cp env.example .env      # then edit
-python gateway.py        # listens on 127.0.0.1:8800 by default
-```
+Anywhere else: `python -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt &&
+cp env.example .env && python gateway.py`.
 
 ---
 
-## Configuration (`env.example`)
+## Where it breaks (read this before pointing it at something real)
 
-```ini
-# upstream
-UPSTREAM_BASE=https://example.edu/ai          # no trailing slash
-UPSTREAM_SERVICE=chat-service                 # x-service header, if the upstream needs one
-CUHK_ENV=/path/to/credentials.env             # optional: file holding login credentials
-
-# gateway
-CUHK_GATEWAY_PORT=8800
-CUHK_GATEWAY_BIND=127.0.0.1
-CUHK_GATEWAY_KEY=sk-change-me                 # admin key (never commit the real one)
-CUHK_GATEWAY_USAGE_DB=./usage.db
-CUHK_GATEWAY_USAGE_CHARS=51200                # tool-result cap before paging
-CUHK_GATEWAY_DELTA=1                          # 1 = send deltas, 0 = always full
-CUHK_GATEWAY_NUDGE=1                          # 1 = one corrective re-ask when no tool call
-```
-
----
-
-## Security notes
-
-- **Bind to `127.0.0.1`** unless you put a real auth layer in front. `/api/usage` and `/api/keys`
-  are admin-only, but the gateway itself is a credential holder for the upstream.
-- Credentials live in `.env`; it is git-ignored. Child API keys are stored as SHA-256 with a
-  visible 8-char prefix; the plaintext is returned exactly once.
-- The gateway is a personal integration, not an official client. **Check your upstream's terms of
-  service before pointing it at a service you do not own.** Nothing here bypasses authentication:
-  it logs in with your own credentials, exactly as your browser does.
-
----
-
-## Known limits
-
-- One upstream protocol (streaming SSE with `start`/`msg`/`end` events). Other shapes need an
-  adapter in `Upstream.chat()` / `Upstream.collect()`.
-- No streaming passthrough to the client yet: the gateway buffers and replies once.
-- Anthropic-messages and OpenAI-responses upstreams are not implemented.
-- Quota is read-only: most campus pools report *spend*, not *remaining*.
-
----
-
-## Licence
+- **It is a credential holder.** The gateway logs in with your account and keeps the session in
+  memory. Bind it to `127.0.0.1`; put real auth in front if you expose it.
+- **It is a personal integration, not an official client.** Check the upstream's terms before using
+  it against a service you do not own. Nothing here bypasses authentication.
+- **One upstream protocol.** Streaming SSE with `start`/`msg`/`end`. Anything else needs an adapter
+  in `chat()` / `collect()`.
+- **No streaming passthrough.** Responses are buffered, then returned once.
+- **Anthropic-messages and OpenAI-responses upstreams are not implemented** — they return a named
+  error rather than a confusing one.
+- **Quota is read-only.** Most pools report spend, not remaining; `/api/quota` does not invent the
+  difference.
+- **Context quality is the upstream's.** The gateway can keep a session alive and keep the prompt
+  small; it cannot make a chat model behave like a coding agent for 40 turns.
 
 MIT. See `LICENSE`.
