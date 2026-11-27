@@ -70,6 +70,12 @@ nothing" are different bugs and you cannot tell them apart from the client side.
 
 ---
 
+## What it looks like
+
+| Overview | API keys |
+|---|---|
+| ![overview](docs/screens/overview.png) | ![keys](docs/screens/keys.png) |
+
 ## What ships
 
 | Piece | What it is |
