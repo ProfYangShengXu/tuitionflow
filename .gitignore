@@ -1,0 +1,11 @@
+.env
+*.db
+*.db-*
+__pycache__/
+*.pyc
+*.bak
+*.bak-*
+*.patch
+_verify/
+.venv/
+release/
