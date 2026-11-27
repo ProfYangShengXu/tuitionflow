@@ -181,6 +181,16 @@ pre .k{color:var(--ink)}
 .modal .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 .warn-note{font-size:11px;color:var(--mute);margin-top:8px;line-height:1.7}
 </style>
+<style id="tf-theme">
+  :root[data-theme="light"]{
+    --bg:#F3EEE3; --panel:#EFE9DC; --panel-2:#E8E1D2;
+    --ink:#111111; --dim:#4a4a44; --mute:#7a756b;
+    --line:rgba(17,17,17,.12);
+  }
+  :root[data-theme="light"] .side{background:#EFE9DC;border-right-color:rgba(17,17,17,.12)}
+  :root[data-theme="light"] .btn{border-color:rgba(17,17,17,.18)}
+  :root[data-theme="light"] .btn.primary{background:#111111;color:#F3EEE3}
+</style>
 </head>
 <body>
 <div class="app">
@@ -966,6 +976,21 @@ pre .k{color:var(--ink)}
   });
 })();
 
+</script>
+<button class="btn" id="themeBtn" title="切换明暗" style="position:fixed;right:16px;bottom:16px;z-index:50;padding:6px 10px">切换明暗</button>
+<script>
+(function(){
+  var K='tf-theme', root=document.documentElement;
+  var saved=localStorage.getItem(K)||'dark';
+  root.setAttribute('data-theme',saved);
+  var b=document.getElementById('themeBtn');
+  function label(){ b.textContent = root.getAttribute('data-theme')==='light' ? '夜间模式' : '白天模式'; }
+  label();
+  b.addEventListener('click',function(){
+    var next = root.getAttribute('data-theme')==='light' ? 'dark' : 'light';
+    root.setAttribute('data-theme',next); localStorage.setItem(K,next); label();
+  });
+})();
 </script>
 </body>
 </html>

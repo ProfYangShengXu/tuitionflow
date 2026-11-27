@@ -1,5 +1,7 @@
 # TuitionFlow Gateway
 
+**English** · [中文](README.zh-CN.md)
+
 A gateway for a problem that looks small and is not: **the model you can reach is not a model — it is
 an assistant.** It has a persona, its own tools, a plain `/chat/` endpoint with no `tools` parameter,
 and a session id. Your agent harness, meanwhile, speaks OpenAI: it sends `tools`, it expects
