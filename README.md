@@ -74,9 +74,14 @@ nothing" are different bugs and you cannot tell them apart from the client side.
 
 ## What it looks like
 
-| Overview | API keys |
-|---|---|
-| ![overview](docs/screens/overview.png) | ![keys](docs/screens/keys.png) |
+![TuitionFlow console](docs/screens/hero-dark.png)
+
+One page for the whole thing: requests, tokens, latency, failure rate, a 7-day usage chart,
+every recent request with its status, and per-key spend — all read from the same SQLite file
+the gateway writes. Light theme, same layout:
+
+![TuitionFlow console, light theme](docs/screens/hero-light.png)
+
 
 ## What ships
 
