@@ -56,6 +56,32 @@ curl http://127.0.0.1:8800/api/quota  # 学校真账单：token 数 / 原价 / �
 
 ---
 
+### 产出物长什么样
+
+下面三页是从真实产物里直接切出来的（不是设计稿）：
+
+| 讲义：逐页对照 + 考点映射 | 卷子：题本 | 卷子：答案册 |
+|---|---|---|
+| ![lecture](docs/screens/sample-lecture.png) | ![paper](docs/screens/sample-paper.png) | ![answers](docs/screens/sample-answers.png) |
+
+### 这些文件是谁干的
+
+内容是 [bb6（bobanana6）](https://github.com/ProfYangShengXu/bobanana6) 跑出来的：
+它把一个大任务切成 N 块，每块起一个 agent 会话，产物必须是落盘的文件而不是聊天回复。
+
+```text
+34 讲讲义     每讲一个块，产物 lecture.md，判据是"九节齐全 + 每节有内容"
+6 张卷子     每套拆成两块（选择题 / 简答题），各自落盘再合并
+判据外置      产物是否存在、大小、结构，全部由脚本判，不靠模型自评
+失败落盘      commit.json 里记 exit_reason 和 errors 原文，归因不靠猜
+```
+
+这段流水线也是网关那几条改动的来源：**每一条都是某次失败喂出来的**，不是设计出来的。
+比如"上游原生工具把任务打断"是在一块空转 40 轮之后才发现的；"10 万字上限"
+是在一讲写到六成报 `HTTP 502 最多 100000 字` 之后才知道的。
+
+---
+
 ## 技术细节
 
 ### 会话：本机维护，不靠上游

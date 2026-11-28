@@ -1,74 +1,46 @@
-# TuitionFlow Gateway
+# TuitionFlow
 
-[中文](README.md) · **English**
-
-A gateway for a problem that looks small and is not: **the model you can reach is not a model — it is
-an assistant.** It has a persona, its own tools, a plain `/chat/` endpoint with no `tools` parameter,
-and a session id. Your agent harness, meanwhile, speaks OpenAI: it sends `tools`, it expects
-`tool_calls`, and it decides whether work was done by whether a tool ran.
-
-This gateway is the seam between those two worlds. One process, one SQLite file, one endpoint your
-harness already understands. Beta, exercised against one upstream and ~34 long document tasks.
-
----
-
-## The shape of the problem
-
-Three mismatches have to be resolved on every single request, and each one fails in a way that looks
-like "the model is bad" until you look at the wire:
-
-**1. Tool calling is emulated, not negotiated.** The upstream has no function-calling. So the gateway
-renders your tool schemas into the prompt and asks for a JSON object back. But the model was trained on
-half a dozen text conventions, and it will use whichever one it feels like:
+**Turn a CUHKSZ campus account into an OpenAI-compatible API — in one click, entirely local.**
+No third-party relay, no cloud in the middle.
 
 ```text
-{"tool_calls":[{"name":"write","arguments":{...}}]}          OpenAI
-{"tool":"write","arguments":{...}}                           legacy
-<tool_call>write<arg_key>p</arg_key><arg_value>x</arg_value></tool_call>   Qwen2.5
-<tool_call><function=write><parameter=p>x</parameter></function></tool_call>  Qwen3
-Action: write / Action Input: {...}                          ReAct
+① Account login        your campus credentials, used once, kept in local memory only
+② Local session store  session ids live on this machine, so long tasks survive upstream context loss
+③ Tool stripping       the platform's own 16 tools are named and disabled in the prompt
+④ Web dashboard        create keys, watch usage and quota, switch themes — no CLI needed
+⑤ Proven locally       34 lecture notes (408k characters / 295 pages) + 6 exam papers, all produced through it
 ```
-
-All five are parsed into real `tool_calls`. The alternative — one regex, one dialect — means the
-harness sees an empty call list and blames the model.
-
-**2. The assistant has tools you did not declare.** `web_search`, `show_widget`, `campus_ask`,
-`mind_map`, `spawn_subagent`… The model reaches for them mid-task, especially after long reads. The
-harness answers `unknown_tool`, the model tries again, and the block spins: one observed run burned
-40 turns and 22k events this way. The gateway drops every call whose name is not in the declared menu,
-then re-asks exactly once with the list of tools that *do* exist. It is a protocol fix, not a prompt
-wish.
-
-**3. The conversation lives in two places.** The upstream keeps history behind a `chat_session_id`;
-the harness also keeps history and periodically rewrites it (context pruning). Send a full prompt every
-turn and you pay for the same text ten times; send a delta keyed on a hash of the whole message list
-and pruning invalidates the hash every turn, so you fall back to full resends anyway (observed: 15
-resends in 15 turns). The gateway keys session identity on the **stable head** (system + first user
-message) and counts messages monotonically. Rewrites in the middle no longer break continuity;
-compression still does, and is treated as a reset.
 
 ---
 
-## Request lifecycle
+## Install
 
-```
-POST /v1/chat/completions {messages, tools, stream}
- │
- ├─ resolve model (real name first, aliases second; unsupported protocols refused by name)
- ├─ conversation key: explicit X-Session-Id, else content hash of the head + tools signature
- ├─ build the prompt:  messages → flattened text, tool block appended ONCE per session
- ├─ delta or full?     stable head matches and message count grew → delta; else full
- ├─ upstream POST /chat/ {content, chat_session_id, parent_idx}   (SSE)
- ├─ collect: start → msg* → end, with an idle watchdog (no event for N s → 504)
- ├─ parse: JSON shapes → XML dialects → ReAct → filter by declared names → one corrective re-ask
- ├─ record usage (key, model, tokens, latency, status) into SQLite
- └─ reply OpenAI-shaped: message.tool_calls or message.content
+Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+notepad .env          # campus account, password, upstream URL
+run.bat
 ```
 
-Everything on that path is observable: `/health` carries the counters that matter (`delta_turns`,
-`resets`, `foreign_calls`, `nudges`, `empty_replies`), and the gateway writes an empty-reply capture
-(raw SSE) whenever the upstream returns nothing — because "the model said nothing" and "we read
-nothing" are different bugs and you cannot tell them apart from the client side.
+The script creates a venv, installs dependencies, writes `.env`, and puts a shortcut on the desktop.
+Then open <http://127.0.0.1:8800> — the console is already there.
+
+Anywhere else:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+cp env.example .env && $EDITOR .env
+python gateway.py
+```
+
+Smoke test:
+
+```bash
+curl http://127.0.0.1:8800/health     # {"ok": true, "models": [...]}
+curl http://127.0.0.1:8800/api/quota  # real campus bill: tokens / list price / paid
+```
 
 ---
 
@@ -76,87 +48,114 @@ nothing" are different bugs and you cannot tell them apart from the client side.
 
 ![TuitionFlow console](docs/screens/hero-dark.png)
 
-One page for the whole thing: requests, tokens, latency, failure rate, a 7-day usage chart,
-every recent request with its status, and per-key spend — all read from the same SQLite file
-the gateway writes. Light theme, same layout:
+One page for the whole thing: requests, tokens, latency, failure rate, a 7-day usage chart, every
+recent request with its status and duration, and per-key spend. All of it read from the SQLite file
+the gateway writes — no fixtures.
+
+Light theme, same layout (toggle bottom-right, remembered in localStorage):
 
 ![TuitionFlow console, light theme](docs/screens/hero-light.png)
 
-
-## What ships
-
-| Piece | What it is |
-|---|---|
-| `gateway.py` | the whole server: upstream client, prompt assembly, parser, key store, usage DB, HTTP |
-| `index.html` | single-file console: overview, quota, per-key usage, API keys, docs (no build step) — dark/light theme, no framework |
-| `install.ps1` | Windows installer: venv, deps, `.env`, desktop shortcut |
-| `env.example` | every knob, commented |
-
-APIs: `/v1/chat/completions`, `/v1/models`, `/health`, `/metrics`, `/api/keys`, `/api/usage`,
-`/api/quota`, `/api/estimate`.
-
 ---
 
-## Install
+### What the output looks like
 
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1   # venv + deps + .env + shortcut
-notepad .env                                           # upstream + credentials + key
-run.bat
-curl http://127.0.0.1:8800/health
-```
+Three pages cut straight from the real artifacts:
 
-Anywhere else: `python -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt &&
-cp env.example .env && python gateway.py`.
+| Lecture: source quotes + exam mapping | Paper: question booklet | Paper: answer key |
+|---|---|---|
+| ![lecture](docs/screens/sample-lecture.png) | ![paper](docs/screens/sample-paper.png) | ![answers](docs/screens/sample-answers.png) |
 
----
+### What produced those files
 
-## What it was actually used for
-
-The first real workload was a study-materials pipeline: one agent harness producing exam-prep
-lecture notes for two university courses, with the gateway as its only model path.
+The content was produced by [bb6 (bobanana6)](https://github.com/ProfYangShengXu/bobanana6):
+it cuts a large task into N blocks, runs a session per block, and requires the deliverable to be a
+file on disk rather than a chat reply.
 
 ```text
-34 lecture notes        408,000 characters, 9 fixed sections each
-                        (verbatim source quotes with page numbers + plain-Chinese explanation)
-6 exam papers           20 multiple-choice + 6 short-answer each, every question citing a lecture/page
-                        split into a question booklet and an answer key
-295 printed pages       two A4 books, 154 + 141 pages
-55 printed pages        four exam PDFs — question booklets (30) + answer keys (25)
+34 lectures     one block each, deliverable lecture.md, judged by "9 sections, each non-empty"
+6 papers        each split into two blocks (multiple choice / short answer), merged afterwards
+Judging         file existence, size and structure are checked by scripts, never by the model itself
+Failure records exit_reason and the raw errors text land in commit.json — attribution, not guessing
 ```
 
-None of that is a benchmark. It is the reason the gateway has the features it has — each one was
-added after a specific failure showed up in the output:
+That pipeline is also where the gateway's features came from: **every one of them was fed by a
+specific failure**, not designed up front. "The platform's native tools keep interrupting the task"
+was discovered after one block spun for 40 turns; the 100,000-character upstream cap showed up as
+`HTTP 502 最多 100000 字` at 60% completion.
 
-| What broke | What the gateway gained |
-|---|---|
-| Model answered with prose, never called `write` | tool-call parsing from five text dialects + a corrective re-ask |
-| Model reached for the platform's own tools (`show_widget`, `mind_map`) | drop undeclared names, re-ask with the real menu |
-| Sessions died mid-document | stable-head session identity; delta turns instead of full resends |
-| `HTTP 502 request.invalid: 最多 100000 字` at 60% completion | `_cap_prompt` (90k, head + tail kept, middle elided) |
-| Failures looked identical (`failed: runtime`) | record `errors` in the commit; count `prompt_capped` |
+---
 
-First pass produced 21 of 34 complete notes. After the fixes above, 34 of 34 — the last two took
-several rounds, and one of them genuinely needed the prompt cap.
+## Internals
 
-## Where it breaks (read this before pointing it at something real)
+### Sessions live here, not upstream
 
-- **It is a credential holder.** The gateway logs in with your account and keeps the session in
-  memory. Bind it to `127.0.0.1`; put real auth in front if you expose it.
-- **It is a personal integration, not an official client.** Check the upstream's terms before using
-  it against a service you do not own. Nothing here bypasses authentication.
-- **One upstream protocol.** Streaming SSE with `start`/`msg`/`end`. Anything else needs an adapter
-  in `chat()` / `collect()`.
-- **No streaming passthrough.** Responses are buffered, then returned once.
-- **Anthropic-messages and OpenAI-responses upstreams are not implemented** — they return a named
-  error rather than a confusing one.
-- **Quota is read-only.** Most pools report spend, not remaining; `/api/quota` does not invent the
-  difference.
-- **The upstream caps a single message at 100,000 characters** (observed: HTTP 502
-  `request.invalid`). Prompts are capped at 90,000 with head/tail kept and the middle elided;
-  `prompt_capped` in `/health` counts how often that fired. Session rotation with a handover
-  summary is designed but not implemented — long sessions still grow until they hit the cap.
-- **Context quality is the upstream's.** The gateway can keep a session alive and keep the prompt
-  small; it cannot make a chat model behave like a coding agent for 40 turns.
+Upstream hands back a `chat_session_id`, but it dies whenever our side prunes the message list:
 
-MIT. See `LICENSE`.
+```text
+Identity    keyed on the stable head only (system + first user message)
+Sending     same head and more messages → send the delta; otherwise resend everything
+```
+
+Hashing the whole message list meant pruning invalidated the hash every turn, so every turn fell
+back to a full resend (15 of 15 observed). With the stable head, 13 of 15 turns went delta.
+
+### Strip the upstream's own tools
+
+The platform mounts 15 native tools (`web_search`, `show_widget`, `campus_ask`, `mind_map`,
+`spawn_subagent`, …). They are irrelevant to our task, but the model reaches for them anyway —
+one block burned 40 turns and 22,000 events doing that.
+
+```text
+① Named blocklist   16 names listed explicitly in the prompt —
+                    not "other tools are unavailable", which is too vague to act on
+② Filter after parse  calls whose name is not in the declared menu are dropped, counted in foreign_calls
+③ One corrective     reply listing only the tools that do exist, so the next step can be right
+```
+
+Text conventions for tool calls are not standard either; five are parsed:
+
+```text
+{"tool_calls":[{"name":…,"arguments":{…}}]}                    OpenAI shape
+{"tool":"…","arguments":{…}}                                   legacy
+<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value>…   Qwen2.5
+<tool_call><function=name><parameter>…</parameter>…            Qwen3
+Action: name / Action Input: {…}                               ReAct
+```
+
+### Upstream caps a single message at 100,000 characters
+
+Exceeding it returns `HTTP 502 request.invalid: 消息过长`, and **every subsequent turn fails too**.
+The gateway truncates before sending:
+
+```python
+PROMPT_MAX_CHARS = 90_000      # 10% headroom
+# keep the first 35% and the tail, replace the middle with one line
+# every trigger increments prompt_capped in /health
+```
+
+It fired once in production — and that block only finished the last sections because of it.
+
+### Unknown protocols get named errors
+
+Model aliases resolve to real names; upstreams speaking a different protocol
+(`anthropic-messages`, `openai-responses`) get an explicit 400 instead of something to guess at.
+
+### Usage and keys
+
+Every key's requests, tokens, latency and status codes land in local SQLite; `/api/usage` aggregates
+by day / model / key. Creating and disabling keys requires the master key; child keys store sha256 only.
+
+### Known limits
+
+```text
+Session rotation   not implemented (design: rotate at 60k chars with a structured handover);
+                   long sessions still grow until they hit the cap
+Streaming          no passthrough; replies are buffered and returned once
+Upstream protocol  one only (start/msg/end SSE); others need an adapter
+Quota              read-only; most pools report spend, not remaining
+Context quality    belongs to the upstream — the gateway can keep a session alive,
+                   it cannot make a chat model behave like a coding agent for 40 turns
+```
+
+MIT — see `LICENSE`. [中文](README.md)
