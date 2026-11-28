@@ -111,6 +111,34 @@ cp env.example .env && python gateway.py`.
 
 ---
 
+## What it was actually used for
+
+The first real workload was a study-materials pipeline: one agent harness producing exam-prep
+lecture notes for two university courses, with the gateway as its only model path.
+
+```text
+34 lecture notes        408,000 characters, 9 fixed sections each
+                        (verbatim source quotes with page numbers + plain-Chinese explanation)
+6 exam papers           20 multiple-choice + 6 short-answer each, every question citing a lecture/page
+                        split into a question booklet and an answer key
+295 printed pages       two A4 books, 154 + 141 pages
+55 printed pages        four exam PDFs — question booklets (30) + answer keys (25)
+```
+
+None of that is a benchmark. It is the reason the gateway has the features it has — each one was
+added after a specific failure showed up in the output:
+
+| What broke | What the gateway gained |
+|---|---|
+| Model answered with prose, never called `write` | tool-call parsing from five text dialects + a corrective re-ask |
+| Model reached for the platform's own tools (`show_widget`, `mind_map`) | drop undeclared names, re-ask with the real menu |
+| Sessions died mid-document | stable-head session identity; delta turns instead of full resends |
+| `HTTP 502 request.invalid: 最多 100000 字` at 60% completion | `_cap_prompt` (90k, head + tail kept, middle elided) |
+| Failures looked identical (`failed: runtime`) | record `errors` in the commit; count `prompt_capped` |
+
+First pass produced 21 of 34 complete notes. After the fixes above, 34 of 34 — the last two took
+several rounds, and one of them genuinely needed the prompt cap.
+
 ## Where it breaks (read this before pointing it at something real)
 
 - **It is a credential holder.** The gateway logs in with your account and keeps the session in
