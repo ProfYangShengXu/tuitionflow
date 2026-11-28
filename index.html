@@ -180,12 +180,27 @@ pre .k{color:var(--ink)}
             border:1px solid var(--line-2);border-radius:3px;padding:9px 10px;word-break:break-all;user-select:all}
 .modal .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 .warn-note{font-size:11px;color:var(--mute);margin-top:8px;line-height:1.7}
+
+  :root[data-theme="light"]{
+    --chart-1:#111111; --chart-2:#b9b3a8; --grid:rgba(17,17,17,.10); --ax:#6b665d;
+  }
+  :root[data-theme="light"] .bar{background:rgba(17,17,17,.10)}
+  :root[data-theme="light"] tbody tr:hover td{background:rgba(17,17,17,.035)}
+  :root[data-theme="light"] .inp:focus{border-color:rgba(17,17,17,.45)}
+  :root[data-theme="light"] .tablewrap, :root[data-theme="light"] .tbl-wrap{background:rgba(17,17,17,.02)}
+  :root[data-theme="light"] header, :root[data-theme="light"] .topbar,
+  :root[data-theme="light"] #top, :root[data-theme="light"] .top{
+    background:#EFE9DC !important; border-bottom-color:rgba(17,17,17,.12) !important;
+  }
+  :root[data-theme="light"] header *, :root[data-theme="light"] .topbar *{color:var(--ink)}
+  :root[data-theme="light"] svg{filter:invert(1)}
 </style>
 <style id="tf-theme">
   :root[data-theme="light"]{
     --bg:#F3EEE3; --panel:#EFE9DC; --panel-2:#E8E1D2;
     --ink:#111111; --dim:#4a4a44; --mute:#7a756b;
-    --line:rgba(17,17,17,.12);
+    --chart-1:#F3EEE3; --chart-2:#2a2a2a; --grid:rgba(255,255,255,.06); --ax:#6b665d;
+  --line:rgba(17,17,17,.12);
   }
   :root[data-theme="light"] .side{background:#EFE9DC;border-right-color:rgba(17,17,17,.12)}
   :root[data-theme="light"] .btn{border-color:rgba(17,17,17,.18)}
@@ -258,7 +273,7 @@ pre .k{color:var(--ink)}
           <div class="card-h"><h2>Token 用量</h2><span class="meta" id="chartMeta">按天 · 近 7 天</span></div>
           <div class="card-b">
             <svg class="chart" id="chart" viewBox="0 0 760 212" preserveAspectRatio="none"></svg>
-            <div class="legend"><span><i></i>输入</span><span><i style="background:#2a2a2a"></i>输出</span></div>
+            <div class="legend"><span><i></i>输入</span><span><i style="background:var(--chart-2)"></i>输出</span></div>
           </div>
         </div>
 
@@ -415,7 +430,7 @@ pre .k{color:var(--ink)}
           </div>
 
           <div class="ep">
-            <div class="ep-h"><span class="m">GET</span><span class="p">/metrics</span><span class="d">Prometheus 文本格式</span></div>
+            <div class="ep-h"><span class="m">GET</span><span class="p">/metrics</span><span class="d">监控数据（文本）</span></div>
             <div class="copy"><button data-copy="c4">复制</button>
 <pre id="c4"><span class="k">curl</span> http://127.0.0.1:8800/metrics</pre></div>
           </div>
@@ -425,7 +440,7 @@ pre .k{color:var(--ink)}
           <div class="card">
             <div class="card-h"><h2>下载</h2></div>
             <div class="card-b">
-              <button class="btn" id="dlOpenapi" style="width:100%">下载 OpenAPI 3.1</button>
+              <button class="btn" id="dlOpenapi" style="width:100%">下载接口说明</button>
               <div class="sep"></div>
               错误体统一为 <code>code / retryable / detail</code>，<br>
               <code>429</code> 带 <code>Retry-After</code>。<br>
@@ -453,7 +468,7 @@ pre .k{color:var(--ink)}
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input class="inp" id="keyName" placeholder="名字，例如 bb6-batch" maxlength="64" style="max-width:300px">
             <button class="btn primary" id="keyCreate">创建</button>
-            <span class="warn-note" style="margin:0">创建 / 停用需要主 key（<code>CUHK_GATEWAY_KEY</code>），只保存在本标签页。</span>
+            <span class="warn-note" style="margin:0">创建和停用需要管理密钥（<code>CUHK_GATEWAY_KEY</code>），只保存在本标签页。</span>
           </div>
         </div>
       </div>

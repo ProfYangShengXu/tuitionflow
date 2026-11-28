@@ -83,7 +83,7 @@ nothing" are different bugs and you cannot tell them apart from the client side.
 | Piece | What it is |
 |---|---|
 | `gateway.py` | the whole server: upstream client, prompt assembly, parser, key store, usage DB, HTTP |
-| `index.html` | single-file console: overview, quota, per-key usage, API keys, docs (no build step) |
+| `index.html` | single-file console: overview, quota, per-key usage, API keys, docs (no build step) — dark/light theme, no framework |
 | `install.ps1` | Windows installer: venv, deps, `.env`, desktop shortcut |
 | `env.example` | every knob, commented |
 
@@ -119,6 +119,10 @@ cp env.example .env && python gateway.py`.
   error rather than a confusing one.
 - **Quota is read-only.** Most pools report spend, not remaining; `/api/quota` does not invent the
   difference.
+- **The upstream caps a single message at 100,000 characters** (observed: HTTP 502
+  `request.invalid`). Prompts are capped at 90,000 with head/tail kept and the middle elided;
+  `prompt_capped` in `/health` counts how often that fired. Session rotation with a handover
+  summary is designed but not implemented — long sessions still grow until they hit the cap.
 - **Context quality is the upstream's.** The gateway can keep a session alive and keep the prompt
   small; it cannot make a chat model behave like a coding agent for 40 turns.
 
