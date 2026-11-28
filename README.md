@@ -1,162 +1,130 @@
-# TuitionFlow Gateway
+# TuitionFlow
 
-**English** · [中文](README.zh-CN.md)
-
-A gateway for a problem that looks small and is not: **the model you can reach is not a model — it is
-an assistant.** It has a persona, its own tools, a plain `/chat/` endpoint with no `tools` parameter,
-and a session id. Your agent harness, meanwhile, speaks OpenAI: it sends `tools`, it expects
-`tool_calls`, and it decides whether work was done by whether a tool ran.
-
-This gateway is the seam between those two worlds. One process, one SQLite file, one endpoint your
-harness already understands. Beta, exercised against one upstream and ~34 long document tasks.
-
----
-
-## The shape of the problem
-
-Three mismatches have to be resolved on every single request, and each one fails in a way that looks
-like "the model is bad" until you look at the wire:
-
-**1. Tool calling is emulated, not negotiated.** The upstream has no function-calling. So the gateway
-renders your tool schemas into the prompt and asks for a JSON object back. But the model was trained on
-half a dozen text conventions, and it will use whichever one it feels like:
+**用 CUHKSZ 学校账号密码，一键把学校 AI 变成 OpenAI 兼容接口。** 纯本地，不依赖任何第三方中转。
 
 ```text
-{"tool_calls":[{"name":"write","arguments":{...}}]}          OpenAI
-{"tool":"write","arguments":{...}}                           legacy
-<tool_call>write<arg_key>p</arg_key><arg_value>x</arg_value></tool_call>   Qwen2.5
-<tool_call><function=write><parameter=p>x</parameter></function></tool_call>  Qwen3
-Action: write / Action Input: {...}                          ReAct
+① 账号密码换票        用你的学校账号登录，凭据只在本机内存里过一遍
+② 纯本地会话系统      会话 id 由本地维护，长任务不会因为上游丢失上下文而从头开始
+③ 剥离上游工具        提示词层点名禁用平台自带的 16 个工具，只留任务真正需要的那几个
+④ 前端 dashboard      一键建 key、看用量、看配额、切换明暗，不用碰命令行
+⑤ 本机已验证          34 讲备考讲义（40.8 万字 / 295 页）+ 6 张卷子，全部由它产出
 ```
-
-All five are parsed into real `tool_calls`. The alternative — one regex, one dialect — means the
-harness sees an empty call list and blames the model.
-
-**2. The assistant has tools you did not declare.** `web_search`, `show_widget`, `campus_ask`,
-`mind_map`, `spawn_subagent`… The model reaches for them mid-task, especially after long reads. The
-harness answers `unknown_tool`, the model tries again, and the block spins: one observed run burned
-40 turns and 22k events this way. The gateway drops every call whose name is not in the declared menu,
-then re-asks exactly once with the list of tools that *do* exist. It is a protocol fix, not a prompt
-wish.
-
-**3. The conversation lives in two places.** The upstream keeps history behind a `chat_session_id`;
-the harness also keeps history and periodically rewrites it (context pruning). Send a full prompt every
-turn and you pay for the same text ten times; send a delta keyed on a hash of the whole message list
-and pruning invalidates the hash every turn, so you fall back to full resends anyway (observed: 15
-resends in 15 turns). The gateway keys session identity on the **stable head** (system + first user
-message) and counts messages monotonically. Rewrites in the middle no longer break continuity;
-compression still does, and is treated as a reset.
 
 ---
 
-## Request lifecycle
+## 一键安装
 
-```
-POST /v1/chat/completions {messages, tools, stream}
- │
- ├─ resolve model (real name first, aliases second; unsupported protocols refused by name)
- ├─ conversation key: explicit X-Session-Id, else content hash of the head + tools signature
- ├─ build the prompt:  messages → flattened text, tool block appended ONCE per session
- ├─ delta or full?     stable head matches and message count grew → delta; else full
- ├─ upstream POST /chat/ {content, chat_session_id, parent_idx}   (SSE)
- ├─ collect: start → msg* → end, with an idle watchdog (no event for N s → 504)
- ├─ parse: JSON shapes → XML dialects → ReAct → filter by declared names → one corrective re-ask
- ├─ record usage (key, model, tokens, latency, status) into SQLite
- └─ reply OpenAI-shaped: message.tool_calls or message.content
+Windows：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+notepad .env          # 填学校账号、密码、上游地址
+run.bat
 ```
 
-Everything on that path is observable: `/health` carries the counters that matter (`delta_turns`,
-`resets`, `foreign_calls`, `nudges`, `empty_replies`), and the gateway writes an empty-reply capture
-(raw SSE) whenever the upstream returns nothing — because "the model said nothing" and "we read
-nothing" are different bugs and you cannot tell them apart from the client side.
+脚本做三件事：建 venv、装依赖、生成 `.env` 并在桌面建快捷方式。跑起来后打开
+<http://127.0.0.1:8800>，前端就在那儿。
+
+其它平台：
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+cp env.example .env && $EDITOR .env
+python gateway.py
+```
+
+装完自检：
+
+```bash
+curl http://127.0.0.1:8800/health     # {"ok": true, "models": [...]}
+curl http://127.0.0.1:8800/api/quota  # 学校真账单：token 数 / 原价 / 实付
+```
 
 ---
 
-## What it looks like
+## 界面演示
 
 ![TuitionFlow console](docs/screens/hero-dark.png)
 
-One page for the whole thing: requests, tokens, latency, failure rate, a 7-day usage chart,
-every recent request with its status, and per-key spend — all read from the same SQLite file
-the gateway writes. Light theme, same layout:
+一页看全：请求数、token、平均延迟、失败率、7 日用量柱图、每条请求的状态与耗时、按 key 的花费。
+数据全部读网关自己写的 SQLite，不是假数据。
+
+白天模式同版式（右下角切换，选择记在 localStorage）：
 
 ![TuitionFlow console, light theme](docs/screens/hero-light.png)
 
-
-## What ships
-
-| Piece | What it is |
-|---|---|
-| `gateway.py` | the whole server: upstream client, prompt assembly, parser, key store, usage DB, HTTP |
-| `index.html` | single-file console: overview, quota, per-key usage, API keys, docs (no build step) — dark/light theme, no framework |
-| `install.ps1` | Windows installer: venv, deps, `.env`, desktop shortcut |
-| `env.example` | every knob, commented |
-
-APIs: `/v1/chat/completions`, `/v1/models`, `/health`, `/metrics`, `/api/keys`, `/api/usage`,
-`/api/quota`, `/api/estimate`.
-
 ---
 
-## Install
+## 技术细节
 
-```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1   # venv + deps + .env + shortcut
-notepad .env                                           # upstream + credentials + key
-run.bat
-curl http://127.0.0.1:8800/health
-```
+### 会话：本机维护，不靠上游
 
-Anywhere else: `python -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt &&
-cp env.example .env && python gateway.py`.
-
----
-
-## What it was actually used for
-
-The first real workload was a study-materials pipeline: one agent harness producing exam-prep
-lecture notes for two university courses, with the gateway as its only model path.
+上游给的是一个 `chat_session_id`，但它会因为上下文被我方裁剪而失效。网关的做法是：
 
 ```text
-34 lecture notes        408,000 characters, 9 fixed sections each
-                        (verbatim source quotes with page numbers + plain-Chinese explanation)
-6 exam papers           20 multiple-choice + 6 short-answer each, every question citing a lecture/page
-                        split into a question booklet and an answer key
-295 printed pages       two A4 books, 154 + 141 pages
-55 printed pages        four exam PDFs — question booklets (30) + answer keys (25)
+会话身份    只认稳定的头（system + 第一条 user），中间消息被改写不影响延续
+发送策略    头一致且消息变多 → 只发新增的增量；否则全量重发
 ```
 
-None of that is a benchmark. It is the reason the gateway has the features it has — each one was
-added after a specific failure showed up in the output:
+原来按整段消息哈希判断，剪枝一改写哈希就变，结果**每轮都退回全量重发**（实测 15 轮 15 次）。
+改成稳定头之后同一批任务增量命中 13/15。
 
-| What broke | What the gateway gained |
-|---|---|
-| Model answered with prose, never called `write` | tool-call parsing from five text dialects + a corrective re-ask |
-| Model reached for the platform's own tools (`show_widget`, `mind_map`) | drop undeclared names, re-ask with the real menu |
-| Sessions died mid-document | stable-head session identity; delta turns instead of full resends |
-| `HTTP 502 request.invalid: 最多 100000 字` at 60% completion | `_cap_prompt` (90k, head + tail kept, middle elided) |
-| Failures looked identical (`failed: runtime`) | record `errors` in the commit; count `prompt_capped` |
+### 工具：把上游自带的工具从提示词里剥离
 
-First pass produced 21 of 34 complete notes. After the fixes above, 34 of 34 — the last two took
-several rounds, and one of them genuinely needed the prompt cap.
+上游平台给模型挂了 15 个原生工具（`web_search`、`show_widget`、`campus_ask`、`mind_map`、
+`spawn_subagent`…）。它们和我们的任务无关，但模型会去够：实测一块因此空转 40 轮、22,000 条事件。
 
-## Where it breaks (read this before pointing it at something real)
+三层处理：
 
-- **It is a credential holder.** The gateway logs in with your account and keeps the session in
-  memory. Bind it to `127.0.0.1`; put real auth in front if you expose it.
-- **It is a personal integration, not an official client.** Check the upstream's terms before using
-  it against a service you do not own. Nothing here bypasses authentication.
-- **One upstream protocol.** Streaming SSE with `start`/`msg`/`end`. Anything else needs an adapter
-  in `chat()` / `collect()`.
-- **No streaming passthrough.** Responses are buffered, then returned once.
-- **Anthropic-messages and OpenAI-responses upstreams are not implemented** — they return a named
-  error rather than a confusing one.
-- **Quota is read-only.** Most pools report spend, not remaining; `/api/quota` does not invent the
-  difference.
-- **The upstream caps a single message at 100,000 characters** (observed: HTTP 502
-  `request.invalid`). Prompts are capped at 90,000 with head/tail kept and the middle elided;
-  `prompt_capped` in `/health` counts how often that fired. Session rotation with a handover
-  summary is designed but not implemented — long sessions still grow until they hit the cap.
-- **Context quality is the upstream's.** The gateway can keep a session alive and keep the prompt
-  small; it cannot make a chat model behave like a coding agent for 40 turns.
+```text
+① 提示词点名禁用      16 个名字逐个列出，不说"其它工具不可用"这种含糊话
+② 解析后按名单过滤    不在声明菜单里的调用直接丢弃，计入 foreign_calls
+③ 回一条定向纠正      只列当前真正可用的工具，让模型下一步能选对
+```
 
-MIT. See `LICENSE`.
+同时，模型写工具调用的文本约定并不统一，网关认这五种：
+
+```text
+{"tool_calls":[{"name":…,"arguments":{…}}]}                    OpenAI 形状
+{"tool":"…","arguments":{…}}                                   旧形状
+<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value>…    Qwen2.5
+<tool_call><function=name><parameter>…</parameter>…            Qwen3
+Action: name / Action Input: {…}                                ReAct
+```
+
+### 长度：上游单条消息最多 100,000 字
+
+超了直接 `HTTP 502 request.invalid: 消息过长`，而且**撞上之后每轮都失败**。
+网关在发请求前做保头保尾的截断：
+
+```python
+PROMPT_MAX_CHARS = 90_000      # 留 10% 余量
+# 超出时保留头 35% + 尾部，中间替换为一行说明；计数 /health 的 prompt_capped
+```
+
+真实触发过一次——那一块靠着截断才活下来，写完了讲义最后几节。
+
+### 未知上游协议也能接
+
+模型名到真实名的映射、不支持协议的具名拒收（`anthropic-messages` / `openai-responses` 会返回明确的
+400，而不是让人猜）。
+
+### 用量与密钥
+
+每个 key 的请求、token、延迟、状态码都落在本地 SQLite；`/api/usage` 按日/模型/key 聚合。
+创建和停用需要主 key，子 key 只存 sha256。
+
+### 已知限制
+
+```text
+会话换代       未实作（设计是 60,000 字换代 + 结构化交接），长会话仍会一路涨到上限
+流式透传       没有，回包是缓冲完一次性返回
+上游协议       只有一种（start/msg/end 的 SSE），别的形状要加适配器
+配额           只读，多数池子只报"花了多少"不报"还剩多少"
+上下文质量     是上游的，网关能让会话活着，不能让聊天模型连续 40 轮都像编码 agent
+```
+
+GitHub 上还有一份 [English](README.en.md)。
+
+MIT，见 `LICENSE`。
